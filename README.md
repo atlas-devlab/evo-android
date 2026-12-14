@@ -20,6 +20,7 @@ EvoCore owns model inference, access approvals, and scoped memory. Client apps k
 | `app` | EvoConti: a personal finance and shopping prototype with domain logic, local storage, and an EvoCore gateway. |
 | `evocore-telemetry` | Shared telemetry protocol and collection client. |
 | `evolab` | EvoLab / EvoDashboard: local diagnostic sessions, charts, and device sampling. |
+| `evomusica` | [EvoMusica](evomusica/README.md): offline music player with a workout mode, local playlists, and playback volume controls. |
 | `llamaLib` | Kotlin/JNI bridge and Android native build integration for the vendored `llama.cpp` sources. |
 
 `third_party/llama.cpp` contains the native inference dependency and its upstream license materials. Other proposed Evo apps are not implemented modules in this repository.

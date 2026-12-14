@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="app_name">EvoMusica</string>
+    <string name="playlists_empty">Crea una playlist oppure aggiungi più brani insieme dalla libreria.</string>
+    <string name="playback_clock">%1$s / %2$s</string>
+    <style name="Theme.EvoMusica" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:windowBackground">#101419</item>
+        <item name="android:colorAccent">#CAF574</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:statusBarColor">#101419</item>
+        <item name="android:navigationBarColor">#101419</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowSoftInputMode">adjustResize</item>
+    </style>
+</resources>

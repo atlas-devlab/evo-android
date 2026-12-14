@@ -1,0 +1,36 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+# EvoMusica
+
+Lettore personale di musica locale per Android 10 e successivi. Il modulo si installa come app separata con identificatore `io.github.atlasdevlab.evomusica`.
+
+## Utilizzo
+
+- **Brani → Importa** apre il selettore di Android. Seleziona più file da Download o dalla scheda SD oppure un'intera cartella da scansionare anche nelle sottocartelle. I brani vengono letti sul posto. Se li sposti, reimportali dalla nuova posizione.
+- **Seleziona → Tutti → Azioni** aggiunge più brani a una playlist o alla coda. La ricerca restringe la selezione collettiva ai risultati visibili.
+- **Player** ha ripetizione del singolo brano o della coda, modalità casuale, preferiti, controllo della coda e loop A–B. Segna A all'inizio, spostati in avanti e segna B prima della fine del brano.
+- **Testo** usa i tag MP3 supportati o i file `.lrc` e `.txt`. Durante l'importazione di una cartella, associa un testo con lo stesso nome del brano. Si può anche allegare un testo al brano dal lettore. Le righe temporizzate LRC seguono la riproduzione.
+- **Sport** propone brani in base a preferiti, tempo di ascolto, salti e ascolti durante gli allenamenti. Si possono salvare i consigli in una playlist o avviare subito una sessione di 30 minuti. Il timer indipendente mette in pausa alla scadenza.
+
+Il selettore di Android 11 e versioni successive può impedire la selezione della cartella principale Download. Lì si può usare la selezione multipla dei file. [Accesso a file e cartelle in Android](https://developer.android.com/training/data-storage/shared/documents-files#grant-access-directory)
+
+## Audio e udito
+
+Il lettore usa Media3 ExoPlayer e il normale percorso audio multimediale di Android. Jack, Bluetooth, equalizzatore ed effetti dipendono da dispositivo, accessorio e versione di MIUI. Il pulsante **Audio** apre il pannello effetti della sessione quando disponibile oppure la pagina Suono di Android. I controlli multimediali di sistema provengono dal servizio di riproduzione e rimangono disponibili in background e a schermo bloccato. [Formati Media3](https://developer.android.com/media/media3/exoplayer/supported-formats) · [Servizio di riproduzione Media3](https://developer.android.com/media/media3/session/background-playback)
+
+Media3 gestisce contenitori come MP3, M4A, AAC ADTS, WAV, FLAC, Ogg, Matroska e WebM. I codec disponibili vanno verificati sulla combinazione file e telefono. L'importazione può riconoscere file per i quali il dispositivo non ha un decoder utilizzabile.
+
+Il guadagno interno del lettore è limitato al 50%. Dove il volume multimediale è regolabile, EvoMusica cerca anche di mantenere l'indice Android nella metà inferiore mentre suona. Il contatore somma i minuti riprodotti dall'app negli ultimi sette giorni. Il 50% è un valore relativo e il controllo dell'indice viene effettuato periodicamente. Volume fisso, guadagno indipendente sulle cuffie, amplificatori ed effetti possono alterare il livello percepito. La pressione acustica all'orecchio e la dose richiedono un percorso audio calibrato. Il riferimento settimanale OMS/ITU per gli adulti è 80 dBA per 40 ore. [Standard OMS–ITU](https://www.who.int/publications/i/item/9789241515276) · [Dosimetria di sistema Android](https://source.android.com/docs/core/audio/sound-dose)
+
+Il Redmi Note 9 è stato distribuito con Android 10 e MIUI. Se MIUI interrompe l'ascolto a schermo bloccato, apri le impostazioni batteria di EvoMusica e cerca **Nessuna restrizione**, se presente nella tua versione. [Specifiche Redmi Note 9](https://www.mi.com/in/redmi-note-9/specs/) · [Profili batteria Xiaomi](https://www.mi.com/my/support/article/KA-61830/)
+
+## Build e dati
+
+Dal repository, con JDK 17+ e Android SDK 35:
+
+```powershell
+.\gradlew.bat --configure-on-demand :evomusica:assembleDebug :evomusica:testDebugUnitTest :evomusica:lintDebug
+```
+
+Il file installabile è `evomusica/build/outputs/apk/debug/evomusica-debug.apk` ed è firmato con una chiave di debug. Il modulo non richiede EvoCore né un modello AI. Libreria, playlist, testi, coda e storico restano nei dati locali dell'applicazione. I file audio originali restano nelle cartelle scelte con il selettore.
+
+Il codice originale segue la [licenza del repository](../LICENSE). AndroidX Media3 è distribuito con [Apache-2.0](https://github.com/androidx/media/blob/1.8.0/LICENSE).
