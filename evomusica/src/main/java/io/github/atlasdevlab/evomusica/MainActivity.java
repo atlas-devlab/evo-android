@@ -942,24 +942,48 @@ public final class MainActivity extends Activity {
         long b = status.getLong(PlaybackService.STATUS_B_MS, -1);
         int limit = status.getInt(PlaybackService.STATUS_VOLUME_LIMIT_STEP, -1);
         int maximum = status.getInt(PlaybackService.STATUS_VOLUME_MAX_STEP);
+        int current = status.getInt(PlaybackService.STATUS_VOLUME_CURRENT_STEP, -1);
         int gain = status.getInt(PlaybackService.STATUS_GAIN_PERCENT, 50);
+        float db = status.getFloat(PlaybackService.STATUS_ANDROID_ATTENUATION_DB, Float.NaN);
         String header = screen == Screen.WORKOUT
                 ? "Timer · " + (timer >= 0 ? time(timer) : "spento")
                 : "Loop A–B · " + (a < 0 ? "spento" : time(a) + " → " + (b < 0 ? "segna B" : time(b)));
-        String steps = limit >= 0 && maximum > 0 ? " · volume Android max " + limit + "/" + maximum : "";
-        letText(protection, header + "\nGuadagno del lettore max " + gain + "%" + steps
+        String steps = current >= 0 && maximum > 0 ? current + "/" + maximum : "—";
+        String cap = limit < 0 ? "" : " · obiettivo " + limit + "/" + maximum;
+        if (status.getBoolean(PlaybackService.STATUS_VOLUME_ADJUSTMENT_UNAVAILABLE)) {
+            cap += " · regolazione non disponibile";
+        }
+        String attenuation = Float.isFinite(db) ? String.format(Locale.ITALIAN, " · Android %.1f dB relativi", db) : "";
+        letText(protection, header + "\nUscita · " + audioOutput()
+                + "\nVolume Android " + steps + cap
+                + "\nGuadagno del lettore max " + gain + "%" + attenuation
                 + "\nAscolto negli ultimi 7 giorni · " + (week / 3_600_000) + " h "
                 + (week / 60_000 % 60) + " min");
     }
 
+    private String audioOutput() {
+        String name = switch (status.getString(PlaybackService.STATUS_OUTPUT_TYPE, "UNKNOWN")) {
+            case "SPEAKER" -> "Altoparlante";
+            case "BLUETOOTH" -> "Bluetooth";
+            case "WIRED" -> "Jack audio";
+            case "USB" -> "Audio USB";
+            default -> "Uscita generica";
+        };
+        if (!status.getBoolean(PlaybackService.STATUS_OUTPUT_REPORTED) && !name.equals("Uscita generica")) {
+            return name + " (stima)";
+        }
+        return name;
+    }
+
     private void showHearingDetails() {
         new AlertDialog.Builder(this).setTitle("Protezione udito")
-                .setMessage("EvoMusica attenua sempre il proprio segnale e limita, dove Android lo consente, "
-                        + "i livelli del volume multimediale durante l'ascolto. La percentuale è relativa al lettore. "
-                        + "Il volume effettivo dipende anche dagli auricolari e dagli effetti del telefono.\n\n"
-                        + "Il contatore indica il tempo ascoltato in EvoMusica. Misurare i dBA all'orecchio "
-                        + "e calcolare la dose OMS/ITU richiede un percorso audio calibrato. Il riferimento "
-                        + "per adulti è 80 dBA per 40 ore in 7 giorni.")
+                .setMessage("Il limite Android si adatta all'uscita audio. Usa al massimo metà dei livelli "
+                        + "disponibili con l'altoparlante e il 40% con jack, Bluetooth, audio USB o uscite generiche. "
+                        + "Con una curva Android utilizzabile, abbassa ancora il limite se serve a stare almeno "
+                        + "12 dB sotto il massimo di quell'uscita. Il guadagno interno del lettore resta al massimo al 50%.\n\n"
+                        + "I dB mostrati sono relativi alla curva di volume Android. Il contatore indica il tempo "
+                        + "di riproduzione in EvoMusica. La pressione all'orecchio e la dose OMS/ITU richiedono "
+                        + "una misura acustica calibrata.")
                 .setNegativeButton("Chiudi", null).setPositiveButton("Impostazioni audio", (dialog, which) -> showAudio())
                 .show();
     }
