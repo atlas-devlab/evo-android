@@ -76,6 +76,7 @@ public final class MainActivity extends Activity {
     private final LinkedHashSet<String> selected = new LinkedHashSet<>();
     private MusicStore store;
     private MusicImport importer;
+    private UsbMusicImport usbImporter;
     private ListenableFuture<MediaController> connection;
     private MediaController controller;
     private Bundle status = Bundle.EMPTY;
@@ -127,6 +128,7 @@ public final class MainActivity extends Activity {
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         store = new MusicStore(getApplicationContext());
         importer = new MusicImport(getApplicationContext(), store);
+        usbImporter = new UsbMusicImport(getApplicationContext(), importer);
         if (state != null) {
             screen = Screen.valueOf(state.getString("screen", Screen.LIBRARY.name()));
             openedPlaylist = state.getLong("playlist", -1);
@@ -135,6 +137,7 @@ public final class MainActivity extends Activity {
             lyricsImportTrack = state.getString("lyricsImportTrack");
         }
         showScreen();
+        receiveUsbMusic();
         SessionToken token = new SessionToken(this, new ComponentName(this, PlaybackService.class));
         connection = new MediaController.Builder(this, token).buildAsync();
         connection.addListener(() -> {
@@ -157,6 +160,24 @@ public final class MainActivity extends Activity {
                 tell("Lettore non disponibile. Riapri EvoMusica.");
             }
         }, this::runOnUiThread);
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        receiveUsbMusic();
+    }
+
+    private void receiveUsbMusic() {
+        load(usbImporter::importReadyBatches, added -> {
+            if (added <= 0) return;
+            if (visible) tell(added == 1 ? "1 brano importato via USB" : added + " brani importati via USB");
+            if (screen != Screen.LIBRARY || adapter == null) return;
+            int request = revision;
+            load(favorites ? store::favorites : store::tracks, result -> {
+                if (revision == request) bindTracks(result, adapter.defaultEmpty);
+            });
+        });
     }
 
     @Override protected void onStart() {

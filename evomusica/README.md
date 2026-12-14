@@ -13,6 +13,16 @@ Lettore personale di musica locale per Android 10 e successivi. Il modulo si ins
 
 Il selettore di Android 11 e versioni successive può impedire la selezione della cartella principale Download. Lì si può usare la selezione multipla dei file. [Accesso a file e cartelle in Android](https://developer.android.com/training/data-storage/shared/documents-files#grant-access-directory)
 
+## Importazione USB dopo la scansione
+
+`tools/send_checked_music.py` accetta una cartella con soli file MP3 nella build di debug. Il comando esegue ClamAV su una copia temporanea, verifica seriale e modello del telefono e trasferisce soltanto i file che hanno superato la scansione. EvoMusica ricontrolla SHA-256 e dimensioni, aggiunge il lotto alla libreria e restituisce una ricevuta. I brani trasferiti risiedono nella memoria privata dell'app. Il collegamento richiede il debug USB già autorizzato sul PC. [ADB](https://developer.android.com/tools/adb) · [ClamAV](https://docs.clamav.net/manual/Usage/Scanning.html)
+
+```powershell
+python -B evomusica/tools/send_checked_music.py <cartella-MP3> --serial <seriale-USB> --adb <adb.exe>
+```
+
+Il limite è di 100 MP3 e 512 MiB per cartella. Per un Redmi di modello diverso da `2209116AG` indica anche `--model`. Il codice 3 indica che il mittente attende ancora la ricevuta. Riapri EvoMusica o rilancia il comando. Lo stesso lotto resta idempotente. Con `--remember <stato.json>` in una cartella separata dai file in ingresso, il PC salta anche i file con lo stesso SHA-256 già confermati dal telefono nei lotti precedenti. Il mittente lascia i file sorgente nella cartella di arrivo.
+
 ## Audio e udito
 
 Il lettore usa Media3 ExoPlayer e il normale percorso audio multimediale di Android. Jack, Bluetooth, equalizzatore ed effetti dipendono da dispositivo, accessorio e versione di MIUI. Il pulsante **Audio** apre il pannello effetti della sessione quando disponibile oppure la pagina Suono di Android. I controlli multimediali di sistema provengono dal servizio di riproduzione e rimangono disponibili in background e a schermo bloccato. [Formati Media3](https://developer.android.com/media/media3/exoplayer/supported-formats) · [Servizio di riproduzione Media3](https://developer.android.com/media/media3/session/background-playback)

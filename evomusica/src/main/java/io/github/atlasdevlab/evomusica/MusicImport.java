@@ -233,6 +233,16 @@ public final class MusicImport {
         return batch.isEmpty() ? added : added + store.saveImport(batch);
     }
 
+    void importVerifiedMp3Batch(Map<String, Uri> files) {
+        List<MusicStore.Imported> tracks = new ArrayList<>(files.size());
+        for (Map.Entry<String, Uri> file : files.entrySet()) {
+            DocumentEntry entry = new DocumentEntry(file.getValue(), file.getKey(), "audio/mpeg");
+            tracks.add(new MusicStore.Imported(readTrack(entry), readMp3Lyrics(entry.uri())));
+        }
+        // The entire verified USB batch becomes visible in a single database transaction.
+        store.saveImport(tracks);
+    }
+
     private MusicStore.Track readTrack(DocumentEntry file) {
         String title = stem(file.name());
         String artist = "";
