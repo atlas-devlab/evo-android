@@ -6,13 +6,42 @@
     <string name="playback_clock">%1$s / %2$s</string>
     <style name="Theme.EvoMusica" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans-serif</item>
-        <item name="android:windowBackground">#101419</item>
-        <item name="android:colorAccent">#CAF574</item>
+        <item name="android:windowBackground">@color/evo_ink</item>
+        <item name="android:colorBackground">@color/evo_ink</item>
+        <item name="android:colorBackgroundFloating">@color/evo_panel</item>
+        <item name="android:colorAccent">@color/evo_mint</item>
+        <item name="android:colorControlNormal">@color/evo_muted</item>
+        <item name="android:colorControlActivated">@color/evo_mint</item>
+        <item name="android:colorControlHighlight">@color/evo_highlight</item>
+        <item name="android:textColorPrimary">@color/evo_text</item>
+        <item name="android:textColorSecondary">@color/evo_muted</item>
+        <item name="android:editTextStyle">@style/Widget.EvoMusica.EditText</item>
+        <item name="android:alertDialogTheme">@style/Theme.EvoMusica.Dialog</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
-        <item name="android:statusBarColor">#101419</item>
-        <item name="android:navigationBarColor">#101419</item>
+        <item name="android:statusBarColor">@color/evo_ink</item>
+        <item name="android:navigationBarColor">@color/evo_ink</item>
+        <item name="android:navigationBarDividerColor">@color/evo_trim</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowSoftInputMode">adjustResize</item>
+    </style>
+
+    <style name="Theme.EvoMusica.Dialog" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:colorBackground">@color/evo_panel</item>
+        <item name="android:colorBackgroundFloating">@color/evo_panel</item>
+        <item name="android:colorAccent">@color/evo_mint</item>
+        <item name="android:colorControlNormal">@color/evo_muted</item>
+        <item name="android:colorControlActivated">@color/evo_mint</item>
+        <item name="android:colorControlHighlight">@color/evo_highlight</item>
+        <item name="android:textColorPrimary">@color/evo_text</item>
+        <item name="android:textColorSecondary">@color/evo_muted</item>
+        <item name="android:editTextStyle">@style/Widget.EvoMusica.EditText</item>
+    </style>
+
+    <style name="Widget.EvoMusica.EditText" parent="android:style/Widget.Material.EditText">
+        <item name="android:textColor">@color/evo_text</item>
+        <item name="android:textColorHint">@color/evo_muted</item>
+        <item name="android:textColorHighlight">@color/evo_highlight</item>
     </style>
 </resources>

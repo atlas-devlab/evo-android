@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <color name="evo_ink">#0B1019</color>
+    <color name="evo_panel">#161E2C</color>
+    <color name="evo_trim">#273347</color>
+    <color name="evo_text">#F3F7FC</color>
+    <color name="evo_muted">#9CAABE</color>
+    <color name="evo_mint">#AAFFCC</color>
+    <color name="evo_highlight">#29AAFFCC</color>
+</resources>

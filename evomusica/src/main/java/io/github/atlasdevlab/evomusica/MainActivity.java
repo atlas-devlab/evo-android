@@ -9,6 +9,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.media.AudioManager;
 import android.media.audiofx.AudioEffect;
 import android.net.Uri;
@@ -23,11 +24,16 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -51,32 +57,51 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 
 @UnstableApi
 public final class MainActivity extends Activity {
-    private static final int BASE = 0xff101419;
-    private static final int PANEL = 0xff1a2229;
-    private static final int BUTTON = 0xff2a353d;
-    private static final int INK = 0xfff0f3f5;
-    private static final int MUTED = 0xffb0bec6;
-    private static final int ACCENT = 0xffcaf574;
+    private static final int BASE = 0xff0b1019;
+    private static final int PANEL = 0xff161e2c;
+    private static final int BUTTON = 0xff202b3c;
+    private static final int TRIM = 0xff273347;
+    private static final int INK = 0xfff3f7fc;
+    private static final int MUTED = 0xff9caabe;
+    private static final int ACCENT = 0xffaaffcc;
+    private static final int ACCENT_SOFT = 0xff203a36;
+    private static final int[] PLAYLIST_COLORS = {0xffaaffcc, 0xffc7b5ff, 0xffffb891, 0xffa9d8ff, 0xffffbbd5};
+    private static final String APPEARANCE = "appearance";
+    private static final String VISUAL_EFFECTS = "visual_effects";
     private static final int IMPORT_FILES = 101;
     private static final int IMPORT_FOLDER = 102;
     private static final int IMPORT_LYRICS = 103;
     private static final int AUDIO_EFFECTS = 104;
     private static final ExecutorService DISK = Executors.newSingleThreadExecutor();
 
-    private enum Screen { LIBRARY, PLAYLISTS, WORKOUT, PLAYER }
+    private enum Screen {
+        LIBRARY("Brani", EvoIcon.Kind.LIBRARY), PLAYLISTS("Playlist", EvoIcon.Kind.PLAYLIST),
+        WORKOUT("Sport", EvoIcon.Kind.SPORT), PLAYER("Player", EvoIcon.Kind.DISC);
+
+        final String label;
+        final EvoIcon.Kind icon;
+
+        Screen(String label, EvoIcon.Kind icon) {
+            this.label = label;
+            this.icon = icon;
+        }
+    }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final LinkedHashSet<String> selected = new LinkedHashSet<>();
     private MusicStore store;
     private MusicImport importer;
     private UsbMusicImport usbImporter;
+    private AlbumArtworkLoader artworkLoader;
     private ListenableFuture<MediaController> connection;
     private MediaController controller;
     private Bundle status = Bundle.EMPTY;
@@ -89,6 +114,7 @@ public final class MainActivity extends Activity {
     private boolean dragging;
     private boolean statusPending;
     private boolean importing;
+    private boolean visualEffects;
     private int revision;
     private List<MusicStore.Track> tracks = Collections.emptyList();
     private TracksAdapter adapter;
@@ -96,16 +122,21 @@ public final class MainActivity extends Activity {
     private TextView title;
     private TextView subtitle;
     private TextView clock;
+    private TextView totalTime;
     private TextView protection;
     private TextView section;
     private TextView empty;
-    private Button play;
+    private ImageButton play;
     private Button repeat;
     private Button shuffle;
     private Button favorite;
     private Button bulk;
     private Button more;
     private SeekBar seek;
+    private ProgressBar miniProgress;
+    private PlaybackArtView artwork;
+    private String artworkTrack;
+    private byte[] artworkData;
     private String favoriteTrack;
     private String lyricsImportTrack;
     private TextView syncedLyrics;
@@ -129,6 +160,8 @@ public final class MainActivity extends Activity {
         store = new MusicStore(getApplicationContext());
         importer = new MusicImport(getApplicationContext(), store);
         usbImporter = new UsbMusicImport(getApplicationContext(), importer);
+        artworkLoader = new AlbumArtworkLoader(this);
+        visualEffects = getSharedPreferences(APPEARANCE, MODE_PRIVATE).getBoolean(VISUAL_EFFECTS, true);
         if (state != null) {
             screen = Screen.valueOf(state.getString("screen", Screen.LIBRARY.name()));
             openedPlaylist = state.getLong("playlist", -1);
@@ -190,11 +223,16 @@ public final class MainActivity extends Activity {
     @Override protected void onStop() {
         visible = false;
         main.removeCallbacks(ticker);
+        if (artwork != null) artwork.setPlaying(false);
+        artworkTrack = null;
+        artworkData = null;
+        artworkLoader.load(null, null, ignored -> {});
         super.onStop();
     }
 
     @Override protected void onDestroy() {
         if (connection != null) MediaController.releaseFuture(connection);
+        artworkLoader.close();
         super.onDestroy();
     }
 
@@ -229,17 +267,25 @@ public final class MainActivity extends Activity {
     }
 
     private void showScreen() {
+        hideKeyboard();
         int request = ++revision;
         adapter = null;
         trackList = null;
-        title = subtitle = clock = protection = section = empty = null;
-        play = repeat = shuffle = favorite = bulk = more = null;
+        title = subtitle = clock = totalTime = protection = section = empty = null;
+        repeat = shuffle = favorite = bulk = more = null;
+        play = null;
         seek = null;
+        miniProgress = null;
+        artwork = null;
+        artworkTrack = null;
+        artworkData = null;
+        artworkLoader.load(null, null, ignored -> {});
         dragging = false;
         favoriteTrack = null;
 
         LinearLayout root = column();
-        root.setBackgroundColor(BASE);
+        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xff111a28, BASE, BASE}));
         root.setFocusableInTouchMode(true);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
@@ -252,13 +298,14 @@ public final class MainActivity extends Activity {
 
         LinearLayout header = row();
         header.setGravity(Gravity.CENTER_VERTICAL);
-        pad(header, 20, 10, 14, 6);
+        pad(header, 20, 9, 17, 7);
         TextView name = text(screen == Screen.LIBRARY ? "EvoMusica" : switch (screen) {
             case PLAYLISTS -> openedPlaylist >= 0 ? playlistName : "Playlist";
             case WORKOUT -> "Allenamento";
             case PLAYER -> "In riproduzione";
             default -> "EvoMusica";
-        }, 28, INK, true);
+        }, screen == Screen.PLAYER ? 24 : 30, INK, true);
+        name.setAccessibilityHeading(true);
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
         header.addView(name, weight());
@@ -274,7 +321,7 @@ public final class MainActivity extends Activity {
         root.addView(header, full());
 
         LinearLayout body = column();
-        pad(body, 16, 0, 16, 0);
+        pad(body, 18, 0, 18, 0);
         root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
         switch (screen) {
             case LIBRARY -> showLibrary(body, request);
@@ -292,21 +339,41 @@ public final class MainActivity extends Activity {
     }
 
     private void addNavigation(LinearLayout root) {
+        View divider = new View(this);
+        divider.setBackgroundColor(TRIM);
+        root.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
         LinearLayout nav = row();
-        pad(nav, 8, 3, 8, 5);
-        nav.setBackgroundColor(PANEL);
-        addTab(nav, "Brani", Screen.LIBRARY);
-        addTab(nav, "Playlist", Screen.PLAYLISTS);
-        addTab(nav, "Sport", Screen.WORKOUT);
-        addTab(nav, "Player", Screen.PLAYER);
+        pad(nav, 12, 4, 12, 5);
+        nav.setBackgroundColor(BASE);
+        for (Screen target : Screen.values()) addTab(nav, target);
         root.addView(nav, full());
     }
 
-    private void addTab(LinearLayout nav, String label, Screen target) {
-        Button tab = button(label, screen == target, () -> navigate(target));
-        tab.setSelected(screen == target);
-        tab.setTextSize(13);
-        tab.setPadding(dp(3), 0, dp(3), 0);
+    private void addTab(LinearLayout nav, Screen target) {
+        boolean active = screen == target;
+        int tint = active ? ACCENT : MUTED;
+        LinearLayout tab = column();
+        tab.setGravity(Gravity.CENTER);
+        tab.setMinimumHeight(dp(53));
+        pad(tab, 3, 4, 3, 4);
+        tab.setBackground(ripple(active ? ACCENT_SOFT : Color.TRANSPARENT, 15, false));
+        tab.setSelected(active);
+        tab.setFocusable(true);
+        tab.setContentDescription(target.label);
+        tab.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host,
+                    android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(Button.class.getName());
+            }
+        });
+        tab.setOnClickListener(v -> navigate(target));
+        ImageView glyph = iconView(target.icon, 20, tint);
+        tab.addView(glyph, new LinearLayout.LayoutParams(dp(20), dp(20)));
+        TextView caption = text(target.label, 12, tint, active);
+        caption.setGravity(Gravity.CENTER);
+        caption.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        tab.addView(caption, full());
         nav.addView(tab, spacedWeight());
     }
 
@@ -324,26 +391,12 @@ public final class MainActivity extends Activity {
         }), spacedWeight());
         body.addView(filters, full());
 
-        EditText search = new EditText(this);
-        search.setSingleLine(true);
-        search.setTextColor(INK);
-        search.setHintTextColor(MUTED);
-        search.setTextSize(16);
-        search.setInputType(InputType.TYPE_CLASS_TEXT);
-        search.setHint("Cerca titolo, artista o album");
-        search.setBackground(round(PANEL, 14));
-        pad(search, 14, 9, 14, 9);
-        LinearLayout.LayoutParams searchLayout = full();
-        searchLayout.setMargins(dp(2), dp(6), dp(2), dp(4));
-        body.addView(search, searchLayout);
+        EditText search = addSearch(body, "Cerca titolo, artista o album");
         setupTracks(body);
-        search.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
-                adapter.filter(s.toString());
-                updateSelectionControls();
-            }
-            @Override public void afterTextChanged(Editable s) {}
+        watchSearch(search, query -> {
+            if (revision != request) return;
+            adapter.filter(query);
+            updateSelectionControls();
         });
         load(favorites ? store::favorites : store::tracks, result -> {
             if (revision == request) bindTracks(result, favorites
@@ -358,16 +411,31 @@ public final class MainActivity extends Activity {
             resetSelection();
             showScreen();
         }), full());
+        LinearLayout playback = row();
+        Button ordered = button("Riproduci tutto", true, () -> playTracks(tracks, 0, false));
+        Button mix = button("Casuale", false, () -> {
+            if (!tracks.isEmpty()) playTracks(tracks, ThreadLocalRandom.current().nextInt(tracks.size()), true);
+        });
+        ordered.setEnabled(false);
+        mix.setEnabled(false);
+        playback.addView(ordered, spacedWeight());
+        playback.addView(mix, spacedWeight());
+        body.addView(playback, full());
         setupTracks(body);
         long id = openedPlaylist;
         load(() -> store.playlistTracks(id), result -> {
-            if (revision == request) bindTracks(result, "Seleziona i brani dalla libreria per riempire la playlist.");
+            if (revision != request) return;
+            bindTracks(result, "Seleziona i brani dalla libreria per riempire la playlist.");
+            ordered.setEnabled(!result.isEmpty());
+            mix.setEnabled(!result.isEmpty());
         });
     }
 
     private void showPlaylists(LinearLayout body, int request) {
+        EditText search = addSearch(body, "Cerca playlist");
         ListView list = new ListView(this);
         list.setDivider(null);
+        list.setSelector(ripple(Color.TRANSPARENT, 13, false));
         body.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
         TextView placeholder = text("Caricamento…", 16, MUTED, false);
         pad(placeholder, 10, 18, 10, 12);
@@ -375,25 +443,62 @@ public final class MainActivity extends Activity {
         list.setEmptyView(placeholder);
         load(store::playlists, playlists -> {
             if (revision != request) return;
-            placeholder.setText(R.string.playlists_empty);
-            list.setAdapter(new BaseAdapter() {
-                @Override public int getCount() { return playlists.size(); }
-                @Override public Object getItem(int position) { return playlists.get(position); }
-                @Override public long getItemId(int position) { return playlists.get(position).id(); }
-                @Override public View getView(int position, View recycled, ViewGroup parent) {
-                    MusicStore.Playlist item = playlists.get(position);
-                    TrackRow cell = recycled instanceof TrackRow row ? row : new TrackRow();
-                    cell.bind("♫", item.name(), item.trackCount() + " brani", "›");
-                    return cell;
-                }
-            });
+            PlaylistsAdapter playlistAdapter = new PlaylistsAdapter(playlists, placeholder);
+            list.setAdapter(playlistAdapter);
+            playlistAdapter.filter(search.getText().toString());
+            watchSearch(search, playlistAdapter::filter);
             list.setOnItemClickListener((parent, view, position, id) -> {
-                MusicStore.Playlist item = playlists.get(position);
+                MusicStore.Playlist item = playlistAdapter.getItem(position);
                 openedPlaylist = item.id();
                 playlistName = item.name();
                 showScreen();
             });
         });
+    }
+
+    private EditText addSearch(LinearLayout body, String hint) {
+        LinearLayout field = row();
+        field.setGravity(Gravity.CENTER_VERTICAL);
+        field.setBackground(stroked(PANEL, 15, TRIM));
+        pad(field, 13, 0, 5, 0);
+        field.addView(iconView(EvoIcon.Kind.SEARCH, 20, MUTED), new LinearLayout.LayoutParams(dp(20), dp(20)));
+        EditText search = new EditText(this);
+        search.setSingleLine(true);
+        search.setTextColor(INK);
+        search.setHintTextColor(MUTED);
+        search.setTextSize(15);
+        search.setInputType(InputType.TYPE_CLASS_TEXT);
+        search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        search.setOnEditorActionListener((view, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_SEARCH) return false;
+            hideKeyboard();
+            return true;
+        });
+        search.setHint(hint);
+        search.setBackgroundColor(Color.TRANSPARENT);
+        search.setMinimumHeight(dp(47));
+        pad(search, 9, 0, 8, 0);
+        field.addView(search, weight());
+        LinearLayout.LayoutParams layout = full();
+        layout.setMargins(dp(2), dp(6), dp(2), dp(6));
+        body.addView(field, layout);
+        return search;
+    }
+
+    private void watchSearch(EditText field, Consumer<String> query) {
+        field.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { query.accept(s.toString()); }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+    }
+
+    private void hideKeyboard() {
+        View window = getWindow().getDecorView();
+        InputMethodManager keyboard = getSystemService(InputMethodManager.class);
+        if (keyboard != null && window.getWindowToken() != null) {
+            keyboard.hideSoftInputFromWindow(window.getWindowToken(), 0);
+        }
     }
 
     private void setupTracks(LinearLayout body) {
@@ -410,6 +515,7 @@ public final class MainActivity extends Activity {
 
         trackList = new ListView(this);
         trackList.setDivider(null);
+        trackList.setSelector(ripple(Color.TRANSPARENT, 13, false));
         trackList.setClipToPadding(false);
         trackList.setPadding(0, 0, 0, dp(5));
         adapter = new TracksAdapter();
@@ -646,23 +752,38 @@ public final class MainActivity extends Activity {
     }
 
     private void addMiniPlayer(LinearLayout root) {
+        LinearLayout shell = column();
+        shell.setBackground(stroked(PANEL, 18, TRIM));
         LinearLayout mini = row();
         mini.setGravity(Gravity.CENTER_VERTICAL);
-        mini.setBackground(round(PANEL, 16));
-        pad(mini, 14, 5, 6, 5);
+        pad(mini, 8, 6, 7, 5);
+        artwork = new PlaybackArtView(this);
+        artwork.setEffectsEnabled(false);
+        mini.addView(artwork, new LinearLayout.LayoutParams(dp(42), dp(42)));
         LinearLayout meta = column();
+        pad(meta, 11, 3, 5, 3);
         meta.setOnClickListener(v -> navigate(Screen.PLAYER));
         meta.setFocusable(true);
         title = singleLine(text("Nessun brano", 16, INK, true));
-        subtitle = singleLine(text("Apri il lettore", 13, MUTED, false));
+        subtitle = singleLine(text("Apri il lettore", 12, MUTED, false));
         meta.addView(title);
         meta.addView(subtitle);
         mini.addView(meta, weight());
-        play = button("Play", true, this::togglePlay);
+        play = iconButton(EvoIcon.Kind.PLAY, "Riproduci", true, 48, 22, this::togglePlay);
+        play.setEnabled(false);
         mini.addView(play);
+        shell.addView(mini, full());
+        miniProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        miniProgress.setMax(1000);
+        miniProgress.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        miniProgress.setProgressBackgroundTintList(ColorStateList.valueOf(TRIM));
+        miniProgress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams rail = new LinearLayout.LayoutParams(-1, dp(2));
+        rail.setMargins(dp(10), 0, dp(10), dp(4));
+        shell.addView(miniProgress, rail);
         LinearLayout.LayoutParams layout = full();
-        layout.setMargins(dp(10), dp(3), dp(10), dp(5));
-        root.addView(mini, layout);
+        layout.setMargins(dp(12), dp(4), dp(12), dp(7));
+        root.addView(shell, layout);
     }
 
     private void showPlayer(LinearLayout body, boolean workout) {
@@ -674,18 +795,30 @@ public final class MainActivity extends Activity {
         scroll.addView(column, new ScrollView.LayoutParams(-1, -2));
 
         LinearLayout hero = column();
-        pad(hero, 16, 15, 16, 12);
-        hero.setBackground(round(PANEL, 20));
-        title = text("Nessun brano", workout ? 27 : 24, INK, true);
+        pad(hero, 16, 13, 16, 12);
+        hero.setBackground(stroked(PANEL, 23, TRIM));
+        if (!workout) {
+            artwork = new PlaybackArtView(this);
+            artwork.setEffectsEnabled(visualEffects);
+            android.content.res.Configuration config = getResources().getConfiguration();
+            int size = Math.max(100, Math.min(290, Math.min(config.screenWidthDp - 72, config.screenHeightDp - 160)));
+            LinearLayout.LayoutParams cover = new LinearLayout.LayoutParams(dp(size), dp(size));
+            cover.gravity = Gravity.CENTER_HORIZONTAL;
+            cover.bottomMargin = dp(15);
+            hero.addView(artwork, cover);
+        }
+        title = text("Nessun brano", workout ? 29 : 26, INK, true);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         subtitle = singleLine(text("Scegli un brano dalla libreria", 15, MUTED, false));
+        pad(subtitle, 0, 3, 0, 0);
         hero.addView(title, full());
         hero.addView(subtitle, full());
         seek = new SeekBar(this);
         seek.setMax(1000);
         seek.setContentDescription("Posizione nel brano");
         seek.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        seek.setProgressBackgroundTintList(ColorStateList.valueOf(TRIM));
         seek.setThumbTintList(ColorStateList.valueOf(ACCENT));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onStartTrackingTouch(SeekBar bar) { dragging = true; }
@@ -697,25 +830,42 @@ public final class MainActivity extends Activity {
                 dragging = false;
             }
         });
-        hero.addView(seek, new LinearLayout.LayoutParams(-1, dp(39)));
-        clock = text("0:00 / 0:00", 13, MUTED, false);
-        hero.addView(clock, full());
+        hero.addView(seek, new LinearLayout.LayoutParams(-1, dp(32)));
+        LinearLayout times = row();
+        pad(times, 4, 0, 4, 0);
+        clock = text("0:00", 12, MUTED, false);
+        clock.setTypeface(Typeface.MONOSPACE);
+        totalTime = text("—:—", 12, MUTED, false);
+        totalTime.setTypeface(Typeface.MONOSPACE);
+        totalTime.setGravity(Gravity.END);
+        times.addView(clock, weight());
+        times.addView(totalTime, weight());
+        hero.addView(times, full());
+
         LinearLayout transport = row();
-        transport.addView(button("‹ Indietro", false, () -> {
+        transport.setGravity(Gravity.CENTER);
+        pad(transport, 0, 8, 0, 0);
+        transport.addView(iconButton(EvoIcon.Kind.PREVIOUS, "Brano precedente", false, 52, 23, () -> {
             if (connected()) controller.seekToPrevious();
-        }), spacedWeight());
-        play = button("Riproduci", true, this::togglePlay);
-        transport.addView(play, spacedWeight());
-        transport.addView(button("Avanti ›", false, () -> {
+        }));
+        int playSize = workout ? 76 : 66;
+        play = iconButton(EvoIcon.Kind.PLAY, "Riproduci", true, playSize, 27, this::togglePlay);
+        play.setEnabled(false);
+        LinearLayout.LayoutParams primary = new LinearLayout.LayoutParams(dp(playSize), dp(playSize));
+        primary.setMargins(dp(14), 0, dp(14), 0);
+        transport.addView(play, primary);
+        transport.addView(iconButton(EvoIcon.Kind.NEXT, "Brano successivo", false, 52, 23, () -> {
             if (connected()) controller.seekToNext();
-        }), spacedWeight());
+        }));
         hero.addView(transport, full());
         column.addView(hero, full());
 
         if (workout) {
-            column.addView(label("Allenati con la tua musica"), full());
-            column.addView(button("Brani consigliati", true, this::recommendWorkout), full());
-            column.addView(button("Imposta timer", false, this::chooseTimer), full());
+            column.addView(label("Allenamento"), full());
+            LinearLayout routine = row();
+            routine.addView(button("Brani consigliati", true, this::recommendWorkout), spacedWeight());
+            routine.addView(button("Imposta timer", false, this::chooseTimer), spacedWeight());
+            column.addView(routine, full());
         } else {
             LinearLayout actions = row();
             shuffle = button("Casuale", false, () -> {
@@ -743,19 +893,34 @@ public final class MainActivity extends Activity {
             loop.addView(button("Segna B", false, () -> send(PlaybackService.CMD_SET_B, Bundle.EMPTY, true)), spacedWeight());
             loop.addView(button("Azzera", false, () -> send(PlaybackService.CMD_CLEAR_LOOP, Bundle.EMPTY, true)), spacedWeight());
             column.addView(loop, full());
+            Button effects = button(effectsLabel(), false, () -> {});
+            effects.setOnClickListener(v -> {
+                visualEffects = !visualEffects;
+                getSharedPreferences(APPEARANCE, MODE_PRIVATE).edit().putBoolean(VISUAL_EFFECTS, visualEffects).apply();
+                artwork.setEffectsEnabled(visualEffects);
+                effects.setText(effectsLabel());
+            });
+            LinearLayout.LayoutParams effectsLayout = full();
+            effectsLayout.topMargin = dp(6);
+            column.addView(effects, effectsLayout);
         }
 
         protection = text("", 15, MUTED, false);
         pad(protection, 14, 12, 14, 12);
-        protection.setBackground(round(PANEL, 14));
+        protection.setBackground(stroked(PANEL, 15, TRIM));
         LinearLayout.LayoutParams safetyLayout = full();
         safetyLayout.topMargin = dp(10);
         column.addView(protection, safetyLayout);
         column.addView(button("Protezione udito", false, this::showHearingDetails), full());
     }
 
+    private String effectsLabel() {
+        return visualEffects ? "Effetti visivi · attivi" : "Effetti visivi · spenti";
+    }
+
     private void updateClock(long position, long duration) {
-        if (clock != null) clock.setText(getString(R.string.playback_clock, time(position), time(duration)));
+        letText(clock, time(position));
+        letText(totalTime, duration > 0 ? time(duration) : "—:—");
     }
 
     private long duration() {
@@ -768,19 +933,28 @@ public final class MainActivity extends Activity {
         if (controller == null || title == null) return;
         MediaItem current = controller.getCurrentMediaItem();
         MediaMetadata metadata = current == null ? MediaMetadata.EMPTY : current.mediaMetadata;
-        letText(title, metadata.title == null ? "Nessun brano" : metadata.title);
-        letText(subtitle, metadata.artist == null ? "Scegli un brano dalla libreria" : metadata.artist);
+        letText(title, TextUtils.isEmpty(metadata.title) ? "Nessun brano" : metadata.title);
+        CharSequence artist = TextUtils.isEmpty(metadata.artist) ? metadata.albumTitle : metadata.artist;
+        letText(subtitle, TextUtils.isEmpty(artist) ? (current == null ? "Scegli un brano dalla libreria" : "Artista sconosciuto") : artist);
         if (play != null) {
-            boolean shortLabel = screen == Screen.LIBRARY || screen == Screen.PLAYLISTS;
-            letText(play, controller.getPlayWhenReady() ? "Pausa" : shortLabel ? "Play" : "Riproduci");
+            boolean pause = controller.getPlayWhenReady();
+            String description = pause ? "Pausa" : "Riproduci";
+            if (!TextUtils.equals(play.getContentDescription(), description)) {
+                int size = miniProgress != null ? 22 : 27;
+                play.setImageDrawable(new EvoIcon(pause ? EvoIcon.Kind.PAUSE : EvoIcon.Kind.PLAY, BASE, dp(size)));
+                play.setContentDescription(description);
+                play.setTooltipText(description);
+            }
             play.setEnabled(current != null);
         }
+        long length = duration();
+        long position = controller.getCurrentPosition();
+        int progress = length == 0 ? 0 : (int) Math.min(1000, position * 1000 / length);
+        if (miniProgress != null) miniProgress.setProgress(progress);
         if (seek != null && !dragging) {
-            long duration = duration();
-            long position = controller.getCurrentPosition();
-            seek.setEnabled(duration > 0);
-            seek.setProgress(duration == 0 ? 0 : (int) Math.min(1000, position * 1000 / duration));
-            updateClock(position, duration);
+            seek.setEnabled(length > 0);
+            seek.setProgress(progress);
+            updateClock(position, length);
         }
         if (repeat != null) letText(repeat, switch (controller.getRepeatMode()) {
             case Player.REPEAT_MODE_ONE -> "Ripeti · 1";
@@ -790,7 +964,22 @@ public final class MainActivity extends Activity {
         });
         if (shuffle != null) letText(shuffle, controller.getShuffleModeEnabled() ? "Casuale · on" : "Casuale · off");
         if (favorite != null) syncFavorite(currentUri());
+        updateArtwork(current == null ? null : current.mediaId, metadata.artworkData);
         updateLyrics();
+    }
+
+    private void updateArtwork(String uri, byte[] preferred) {
+        if (!visible || artwork == null) return;
+        artwork.setPlaying(screen == Screen.PLAYER && controller.isPlaying());
+        boolean newTrack = !Objects.equals(uri, artworkTrack);
+        if (!newTrack && artworkData == preferred) return;
+        if (newTrack) artwork.setArtwork(null);
+        artworkTrack = uri;
+        artworkData = preferred;
+        PlaybackArtView target = artwork;
+        artworkLoader.load(uri, preferred, bitmap -> {
+            if (artwork == target) target.setArtwork(bitmap);
+        });
     }
 
     private void syncFavorite(String uri) {
@@ -1126,43 +1315,97 @@ public final class MainActivity extends Activity {
             String artist = track.artist() == null || track.artist().trim().isEmpty() ? "Artista sconosciuto" : track.artist();
             String hint = track.durationMs() > 0 ? time(track.durationMs()) : "";
             if (track.favorite()) hint = "★ " + hint;
-            String mark = selecting ? selected.contains(track.uri()) ? "✓" : "○" : "♪";
-            cell.bind(mark, track.title(), artist, hint);
+            boolean checked = selecting && selected.contains(track.uri());
+            EvoIcon.Kind icon = checked ? EvoIcon.Kind.CHECK : EvoIcon.Kind.DISC;
+            cell.bind(icon, checked || !selecting ? ACCENT : MUTED, track.title(), artist, hint, false, checked);
+            return cell;
+        }
+    }
+
+    private final class PlaylistsAdapter extends BaseAdapter {
+        private final List<MusicStore.Playlist> playlists;
+        private final TextView emptyView;
+        private List<MusicStore.Playlist> shown;
+
+        PlaylistsAdapter(List<MusicStore.Playlist> playlists, TextView emptyView) {
+            this.playlists = playlists;
+            this.shown = playlists;
+            this.emptyView = emptyView;
+        }
+
+        void filter(String query) {
+            String pattern = query.trim().toLowerCase(Locale.ROOT);
+            shown = pattern.isEmpty() ? playlists : playlists.stream()
+                    .filter(item -> item.name().toLowerCase(Locale.ROOT).contains(pattern))
+                    .collect(java.util.stream.Collectors.toList());
+            emptyView.setText(pattern.isEmpty() ? getString(R.string.playlists_empty) : "Nessuna playlist corrispondente.");
+            notifyDataSetChanged();
+        }
+
+        @Override public int getCount() { return shown.size(); }
+        @Override public MusicStore.Playlist getItem(int position) { return shown.get(position); }
+        @Override public long getItemId(int position) { return getItem(position).id(); }
+
+        @Override public View getView(int position, View recycled, ViewGroup parent) {
+            MusicStore.Playlist item = getItem(position);
+            TrackRow cell = recycled instanceof TrackRow row ? row : new TrackRow();
+            String family = item.name().split("[ -]", 2)[0].toLowerCase(Locale.ROOT);
+            int accent = PLAYLIST_COLORS[Math.floorMod(family.hashCode(), PLAYLIST_COLORS.length)];
+            String count = item.trackCount() == 1 ? "1 brano" : item.trackCount() + " brani";
+            cell.bind(EvoIcon.Kind.PLAYLIST, accent, item.name(), count, "", true, false);
             return cell;
         }
     }
 
     private final class TrackRow extends LinearLayout {
-        private final TextView badge;
+        private final ImageView badge;
         private final TextView primary;
         private final TextView secondary;
         private final TextView detail;
+        private final ImageView chevron;
 
         TrackRow() {
             super(MainActivity.this);
             setGravity(Gravity.CENTER_VERTICAL);
             setMinimumHeight(dp(64));
-            pad(this, 5, 5, 9, 5);
-            badge = text("", 21, ACCENT, true);
-            badge.setGravity(Gravity.CENTER);
-            badge.setBackground(round(PANEL, 11));
-            addView(badge, new LinearLayout.LayoutParams(dp(42), dp(42)));
+            pad(this, 6, 6, 9, 6);
+            badge = iconView(EvoIcon.Kind.DISC, 22, ACCENT);
+            pad(badge, 12, 12, 12, 12);
+            addView(badge, new LinearLayout.LayoutParams(dp(46), dp(46)));
             LinearLayout copy = column();
             pad(copy, 12, 0, 8, 0);
-            primary = singleLine(text("", 16, INK, true));
+            primary = text("", 16, INK, true);
+            primary.setEllipsize(TextUtils.TruncateAt.END);
             secondary = singleLine(text("", 13, MUTED, false));
+            pad(secondary, 0, 2, 0, 0);
             copy.addView(primary, full());
             copy.addView(secondary, full());
             addView(copy, weight());
             detail = text("", 13, MUTED, false);
             addView(detail);
+            chevron = iconView(EvoIcon.Kind.CHEVRON, 17, MUTED);
+            addView(chevron, new LinearLayout.LayoutParams(dp(17), dp(17)));
         }
 
-        void bind(String mark, String title, String subtitle, String duration) {
-            badge.setText(mark);
+        void bind(EvoIcon.Kind mark, int accent, String title, String subtitle, String duration,
+                  boolean playlist, boolean checked) {
+            badge.setImageDrawable(new EvoIcon(mark, accent, dp(22)));
+            if (playlist) {
+                GradientDrawable tile = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                        new int[]{androidx.core.graphics.ColorUtils.blendARGB(PANEL, accent, 0.26f), PANEL});
+                tile.setCornerRadius(dp(13));
+                badge.setBackground(tile);
+            } else {
+                badge.setBackground(round(checked ? ACCENT_SOFT : PANEL, 13));
+            }
+            setBackground(checked ? round(0xff192f30, 13) : null);
+            setActivated(checked);
+            primary.setMaxLines(playlist ? 2 : 1);
             primary.setText(title);
             secondary.setText(subtitle);
             detail.setText(duration);
+            detail.setVisibility(playlist || duration.isEmpty() ? View.GONE : View.VISIBLE);
+            chevron.setVisibility(playlist ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -1221,6 +1464,40 @@ public final class MainActivity extends Activity {
         return background;
     }
 
+    private GradientDrawable stroked(int fill, int radius, int stroke) {
+        GradientDrawable background = round(fill, radius);
+        background.setStroke(dp(1), stroke);
+        return background;
+    }
+
+    private RippleDrawable ripple(int fill, int radius, boolean primary) {
+        return new RippleDrawable(ColorStateList.valueOf(primary ? 0x30000000 : 0x32aaffcc),
+                round(fill, radius), round(Color.WHITE, radius));
+    }
+
+    private ImageView iconView(EvoIcon.Kind icon, int size, int tint) {
+        ImageView view = new ImageView(this);
+        view.setImageDrawable(new EvoIcon(icon, tint, dp(size)));
+        view.setScaleType(ImageView.ScaleType.CENTER);
+        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return view;
+    }
+
+    private ImageButton iconButton(EvoIcon.Kind icon, String label, boolean primary, int diameter,
+                                   int glyphSize, Runnable action) {
+        ImageButton control = new ImageButton(this);
+        control.setImageDrawable(new EvoIcon(icon, primary ? BASE : INK, dp(glyphSize)));
+        control.setScaleType(ImageView.ScaleType.CENTER);
+        control.setContentDescription(label);
+        control.setTooltipText(label);
+        control.setBackground(ripple(primary ? ACCENT : BUTTON, diameter, primary));
+        control.setLayoutParams(new LinearLayout.LayoutParams(dp(diameter), dp(diameter)));
+        control.setStateListAnimator(null);
+        pad(control, 0, 0, 0, 0);
+        control.setOnClickListener(v -> action.run());
+        return control;
+    }
+
     private TextView label(String content) {
         TextView heading = text(content, 16, INK, true);
         pad(heading, 4, 12, 4, 4);
@@ -1255,9 +1532,7 @@ public final class MainActivity extends Activity {
         result.setTextColor(new ColorStateList(
                 new int[][]{new int[]{-android.R.attr.state_enabled}, new int[]{}},
                 new int[]{primary ? 0xff44543c : 0xff89979f, primary ? BASE : INK}));
-        result.setBackground(new android.graphics.drawable.RippleDrawable(
-                ColorStateList.valueOf(primary ? 0x30000000 : 0x3affffff),
-                round(primary ? ACCENT : BUTTON, 12), round(Color.WHITE, 12)));
+        result.setBackground(ripple(primary ? ACCENT : BUTTON, 13, primary));
         pad(result, 8, 0, 8, 0);
         result.setOnClickListener(v -> action.run());
         return result;

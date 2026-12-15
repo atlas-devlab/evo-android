@@ -7,7 +7,9 @@ Lettore personale di musica locale per Android 10 e successivi. Il modulo si ins
 
 - **Brani → Importa** apre il selettore di Android. Seleziona più file da Download o dalla scheda SD oppure un'intera cartella da scansionare anche nelle sottocartelle. I brani vengono letti sul posto. Se li sposti, reimportali dalla nuova posizione.
 - **Seleziona → Tutti → Azioni** aggiunge più brani a una playlist o alla coda. La ricerca restringe la selezione collettiva ai risultati visibili.
-- **Player** ha ripetizione del singolo brano o della coda, modalità casuale, preferiti, controllo della coda e loop A–B. Segna A all'inizio, spostati in avanti e segna B prima della fine del brano.
+- **Playlist** permette di cercare le raccolte per nome. Apri una playlist per avviarla nell'ordine salvato con **Riproduci tutto** oppure in modalità **Casuale**.
+- **Player** mostra le copertine incorporate disponibili in locale. Per i brani senza copertina usa un'illustrazione a vinile. Il comando **Effetti visivi** gestisce le animazioni.
+- Nel **Player** puoi ripetere il brano o la coda, attivare la modalità casuale, aggiungere ai preferiti e impostare un loop A–B. Segna A all'inizio del passaggio e B alla fine.
 - **Testo** usa i tag MP3 supportati o i file `.lrc` e `.txt`. Durante l'importazione di una cartella, associa un testo con lo stesso nome del brano. Si può anche allegare un testo al brano dal lettore. Le righe temporizzate LRC seguono la riproduzione.
 - **Sport** propone brani in base a preferiti, tempo di ascolto, salti e ascolti durante gli allenamenti. Si possono salvare i consigli in una playlist o avviare subito una sessione di 30 minuti. Il timer indipendente mette in pausa alla scadenza.
 
