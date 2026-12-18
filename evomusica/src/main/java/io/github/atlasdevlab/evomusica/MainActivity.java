@@ -34,8 +34,11 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ProgressBar;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -77,6 +80,7 @@ public final class MainActivity extends Activity {
     private static final int[] PLAYLIST_COLORS = {0xffaaffcc, 0xffc7b5ff, 0xffffb891, 0xffa9d8ff, 0xffffbbd5};
     private static final String APPEARANCE = "appearance";
     private static final String VISUAL_EFFECTS = "visual_effects";
+    private static final String VISUAL_STYLE = "visual_style";
     private static final int IMPORT_FILES = 101;
     private static final int IMPORT_FOLDER = 102;
     private static final int IMPORT_LYRICS = 103;
@@ -115,6 +119,7 @@ public final class MainActivity extends Activity {
     private boolean statusPending;
     private boolean importing;
     private boolean visualEffects;
+    private PlaybackArtView.Style visualStyle;
     private int revision;
     private List<MusicStore.Track> tracks = Collections.emptyList();
     private TracksAdapter adapter;
@@ -139,11 +144,9 @@ public final class MainActivity extends Activity {
     private byte[] artworkData;
     private String favoriteTrack;
     private String lyricsImportTrack;
-    private TextView syncedLyrics;
-    private ScrollView lyricsScroll;
+    private LyricsPanel lyricsPanel;
     private String lyricsTrack;
-    private List<MusicImport.LyricLine> lyricLines = Collections.emptyList();
-    private int lastLyricLine = -2;
+    private int lyricsRequest;
 
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
@@ -161,7 +164,14 @@ public final class MainActivity extends Activity {
         importer = new MusicImport(getApplicationContext(), store);
         usbImporter = new UsbMusicImport(getApplicationContext(), importer);
         artworkLoader = new AlbumArtworkLoader(this);
-        visualEffects = getSharedPreferences(APPEARANCE, MODE_PRIVATE).getBoolean(VISUAL_EFFECTS, true);
+        var appearance = getSharedPreferences(APPEARANCE, MODE_PRIVATE);
+        visualEffects = appearance.getBoolean(VISUAL_EFFECTS, true);
+        try {
+            visualStyle = PlaybackArtView.Style.valueOf(
+                    appearance.getString(VISUAL_STYLE, PlaybackArtView.Style.VINYL.name()));
+        } catch (IllegalArgumentException unknown) {
+            visualStyle = PlaybackArtView.Style.VINYL;
+        }
         if (state != null) {
             screen = Screen.valueOf(state.getString("screen", Screen.LIBRARY.name()));
             openedPlaylist = state.getLong("playlist", -1);
@@ -231,6 +241,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        closeLyrics();
         if (connection != null) MediaController.releaseFuture(connection);
         artworkLoader.close();
         super.onDestroy();
@@ -729,16 +740,15 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (result != RESULT_OK || data == null) return;
         if (request == IMPORT_LYRICS) {
             String uri = lyricsImportTrack;
             lyricsImportTrack = null;
-            if (uri == null || data.getData() == null) return;
+            if (result != RESULT_OK || data == null || uri == null || data.getData() == null) return;
             load(() -> {
                 store.saveLyrics(uri, importer.readLyrics(data.getData()));
                 return uri;
-            }, saved -> showLyrics(saved));
-        } else if (request == IMPORT_FILES || request == IMPORT_FOLDER) {
+            }, this::showLyrics);
+        } else if (result == RESULT_OK && data != null && (request == IMPORT_FILES || request == IMPORT_FOLDER)) {
             importing = true;
             tell("Importazione in corso…");
             List<Uri> uris = MusicImport.resultUris(data);
@@ -799,6 +809,7 @@ public final class MainActivity extends Activity {
         hero.setBackground(stroked(PANEL, 23, TRIM));
         if (!workout) {
             artwork = new PlaybackArtView(this);
+            artwork.setEffectStyle(visualStyle);
             artwork.setEffectsEnabled(visualEffects);
             android.content.res.Configuration config = getResources().getConfiguration();
             int size = Math.max(100, Math.min(290, Math.min(config.screenWidthDp - 72, config.screenHeightDp - 160)));
@@ -894,12 +905,7 @@ public final class MainActivity extends Activity {
             loop.addView(button("Azzera", false, () -> send(PlaybackService.CMD_CLEAR_LOOP, Bundle.EMPTY, true)), spacedWeight());
             column.addView(loop, full());
             Button effects = button(effectsLabel(), false, () -> {});
-            effects.setOnClickListener(v -> {
-                visualEffects = !visualEffects;
-                getSharedPreferences(APPEARANCE, MODE_PRIVATE).edit().putBoolean(VISUAL_EFFECTS, visualEffects).apply();
-                artwork.setEffectsEnabled(visualEffects);
-                effects.setText(effectsLabel());
-            });
+            effects.setOnClickListener(v -> showVisualEffects(effects));
             LinearLayout.LayoutParams effectsLayout = full();
             effectsLayout.topMargin = dp(6);
             column.addView(effects, effectsLayout);
@@ -915,7 +921,35 @@ public final class MainActivity extends Activity {
     }
 
     private String effectsLabel() {
-        return visualEffects ? "Effetti visivi · attivi" : "Effetti visivi · spenti";
+        return "Effetti visivi · " + (visualEffects ? styleLabel(visualStyle) : "Spenti");
+    }
+
+    private static String styleLabel(PlaybackArtView.Style style) {
+        return switch (style) {
+            case VINYL -> "Vinile";
+            case AMBIENT -> "Aurora";
+            case PULSE -> "Impulso";
+        };
+    }
+
+    private void showVisualEffects(Button effects) {
+        PlaybackArtView.Style[] styles = PlaybackArtView.Style.values();
+        String[] choices = new String[styles.length + 1];
+        choices[0] = "Spenti";
+        for (int i = 0; i < styles.length; i++) choices[i + 1] = styleLabel(styles[i]);
+        new AlertDialog.Builder(this).setTitle("Effetti visivi")
+                .setSingleChoiceItems(choices, visualEffects ? visualStyle.ordinal() + 1 : 0, (dialog, option) -> {
+                    visualEffects = option > 0;
+                    if (visualEffects) visualStyle = styles[option - 1];
+                    getSharedPreferences(APPEARANCE, MODE_PRIVATE).edit()
+                            .putBoolean(VISUAL_EFFECTS, visualEffects).putString(VISUAL_STYLE, visualStyle.name()).apply();
+                    if (artwork != null) {
+                        artwork.setEffectStyle(visualStyle);
+                        artwork.setEffectsEnabled(visualEffects);
+                    }
+                    effects.setText(effectsLabel());
+                    dialog.dismiss();
+                }).setNegativeButton("Chiudi", null).show();
     }
 
     private void updateClock(long position, long duration) {
@@ -930,7 +964,9 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshPlayer() {
-        if (controller == null || title == null) return;
+        if (controller == null) return;
+        updateLyrics();
+        if (title == null) return;
         MediaItem current = controller.getCurrentMediaItem();
         MediaMetadata metadata = current == null ? MediaMetadata.EMPTY : current.mediaMetadata;
         letText(title, TextUtils.isEmpty(metadata.title) ? "Nessun brano" : metadata.title);
@@ -965,7 +1001,6 @@ public final class MainActivity extends Activity {
         if (shuffle != null) letText(shuffle, controller.getShuffleModeEnabled() ? "Casuale · on" : "Casuale · off");
         if (favorite != null) syncFavorite(currentUri());
         updateArtwork(current == null ? null : current.mediaId, metadata.artworkData);
-        updateLyrics();
     }
 
     private void updateArtwork(String uri, byte[] preferred) {
@@ -1154,6 +1189,7 @@ public final class MainActivity extends Activity {
         int maximum = status.getInt(PlaybackService.STATUS_VOLUME_MAX_STEP);
         int current = status.getInt(PlaybackService.STATUS_VOLUME_CURRENT_STEP, -1);
         int gain = status.getInt(PlaybackService.STATUS_GAIN_PERCENT, 50);
+        boolean protectedAudio = status.getBoolean(PlaybackService.STATUS_PROTECTION_ENABLED, true);
         float db = status.getFloat(PlaybackService.STATUS_ANDROID_ATTENUATION_DB, Float.NaN);
         String header = screen == Screen.WORKOUT
                 ? "Timer · " + (timer >= 0 ? time(timer) : "spento")
@@ -1164,7 +1200,13 @@ public final class MainActivity extends Activity {
             cap += " · regolazione non disponibile";
         }
         String attenuation = Float.isFinite(db) ? String.format(Locale.ITALIAN, " · Android %.1f dB relativi", db) : "";
+        ListeningProfile profile = currentProfile();
+        String profileState = profile != ListeningProfile.NATURAL
+                && !status.getBoolean(PlaybackService.STATUS_LISTENING_PROFILE_ACTIVE)
+                ? " · equalizzatore non attivo" : "";
         letText(protection, header + "\nUscita · " + audioOutput()
+                + "\nProfilo · " + profileLabel(profile) + profileState
+                + "\nProtezione udito · " + (protectedAudio ? "Attiva" : "Spenta")
                 + "\nVolume Android " + steps + cap
                 + "\nGuadagno del lettore max " + gain + "%" + attenuation
                 + "\nAscolto negli ultimi 7 giorni · " + (week / 3_600_000) + " h "
@@ -1187,7 +1229,8 @@ public final class MainActivity extends Activity {
 
     private void showHearingDetails() {
         new AlertDialog.Builder(this).setTitle("Protezione udito")
-                .setMessage("Il limite Android si adatta all'uscita audio. Usa al massimo metà dei livelli "
+                .setMessage("Con la protezione attiva, EvoMusica adatta il limite del volume all'uscita "
+                        + "audio. Usa al massimo metà dei livelli "
                         + "disponibili con l'altoparlante e il 40% con jack, Bluetooth, audio USB o uscite generiche. "
                         + "Con una curva Android utilizzabile, abbassa ancora il limite se serve a stare almeno "
                         + "12 dB sotto il massimo di quell'uscita. Il guadagno interno del lettore resta al massimo al 50%.\n\n"
@@ -1199,6 +1242,94 @@ public final class MainActivity extends Activity {
     }
 
     private void showAudio() {
+        if (!connected()) return;
+        if (!status.containsKey(PlaybackService.STATUS_PROTECTION_ENABLED)) {
+            refreshStatus();
+            tell("Attendi il caricamento delle impostazioni audio");
+            return;
+        }
+        ListeningProfile previousProfile = currentProfile();
+        boolean previousProtection = status.getBoolean(PlaybackService.STATUS_PROTECTION_ENABLED, true);
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout content = column();
+        pad(content, 22, 8, 22, 12);
+        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
+
+        content.addView(text("Profilo d’ascolto", 16, INK, true), full());
+        RadioGroup profiles = new RadioGroup(this);
+        ListeningProfile[] options = ListeningProfile.values();
+        int[] optionIds = new int[options.length];
+        for (int i = 0; i < options.length; i++) {
+            RadioButton radio = new RadioButton(this);
+            optionIds[i] = View.generateViewId();
+            radio.setId(optionIds[i]);
+            radio.setText(profileLabel(options[i]));
+            radio.setMinHeight(dp(48));
+            profiles.addView(radio);
+        }
+        profiles.check(optionIds[previousProfile.ordinal()]);
+        content.addView(profiles, full());
+        TextView profileHint = text(profileDescription(previousProfile), 14, MUTED, false);
+        pad(profileHint, 0, 0, 0, 12);
+        content.addView(profileHint, full());
+        profiles.setOnCheckedChangeListener((group, id) -> {
+            for (int i = 0; i < optionIds.length; i++) {
+                if (optionIds[i] == id) profileHint.setText(profileDescription(options[i]));
+            }
+        });
+
+        Switch hearing = new Switch(this);
+        hearing.setText("Protezione udito");
+        hearing.setTextSize(16);
+        hearing.setMinHeight(dp(48));
+        hearing.setChecked(previousProtection);
+        content.addView(hearing, full());
+        TextView hearingHint = text("Disattivandola durante l’ascolto, la musica va in pausa.", 14, MUTED, false);
+        pad(hearingHint, 0, 0, 0, 10);
+        content.addView(hearingHint, full());
+        content.addView(button("Audio di Android", false, this::showSystemAudio), full());
+
+        new AlertDialog.Builder(this).setTitle("Audio").setView(scroll)
+                .setNegativeButton("Annulla", null).setPositiveButton("Applica", (dialog, which) -> {
+                    if (hearing.isChecked() != previousProtection) {
+                        Bundle input = new Bundle();
+                        input.putBoolean(PlaybackService.PROTECTION_ENABLED, hearing.isChecked());
+                        send(PlaybackService.CMD_SET_PROTECTION, input, true);
+                    }
+                    for (int i = 0; i < optionIds.length; i++) {
+                        if (optionIds[i] != profiles.getCheckedRadioButtonId() || options[i] == previousProfile) continue;
+                        Bundle input = new Bundle();
+                        input.putString(PlaybackService.PROFILE_NAME, options[i].name());
+                        send(PlaybackService.CMD_SET_LISTENING_PROFILE, input, true);
+                        break;
+                    }
+                }).show();
+    }
+
+    private ListeningProfile currentProfile() {
+        ListeningProfile profile = ListeningProfile.parse(status.getString(PlaybackService.STATUS_LISTENING_PROFILE));
+        return profile == null ? ListeningProfile.NATURAL : profile;
+    }
+
+    private static String profileLabel(ListeningProfile profile) {
+        return switch (profile) {
+            case NATURAL -> "Naturale";
+            case VOICE -> "Voce";
+            case SOUNDTRACK -> "Colonne sonore";
+            case SPORT -> "Sport";
+        };
+    }
+
+    private static String profileDescription(ListeningProfile profile) {
+        return switch (profile) {
+            case NATURAL -> "Segue il suono impostato in Android.";
+            case VOICE -> "Mette in risalto le frequenze delle voci.";
+            case SOUNDTRACK -> "Lascia più spazio ai bassi e agli strumenti brillanti.";
+            case SPORT -> "Dà risalto al ritmo e attenua bassi profondi e acuti.";
+        };
+    }
+
+    private void showSystemAudio() {
         int sessionId = status.getInt(PlaybackService.STATUS_AUDIO_SESSION_ID, 0);
         if (sessionId > 0) {
             Intent effects = new Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL)
@@ -1221,74 +1352,34 @@ public final class MainActivity extends Activity {
 
     private void showLyrics(String uri) {
         if (isFinishing()) return;
+        int request = ++lyricsRequest;
         load(() -> MusicImport.parseLyrics(store.lyrics(uri)), lyrics -> {
-            ScrollView scroll = new ScrollView(this);
-            TextView detail = text(lyrics.plainText().trim().isEmpty()
-                    ? "Importa un file .lrc sincronizzato o un file .txt per questo brano."
-                    : lyrics.plainText(), 17, INK, false);
-            detail.setLineSpacing(dp(7), 1f);
-            pad(detail, 22, 8, 22, 12);
-            scroll.addView(detail);
-            AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Testo del brano").setView(scroll)
-                    .setNegativeButton("Chiudi", null)
-                    .setNeutralButton("Importa testo", (d, which) -> {
-                        lyricsImportTrack = uri;
-                        launchPicker(MusicImport.lyricsIntent(), IMPORT_LYRICS);
-                    }).create();
-            if (!lyrics.lines().isEmpty()) {
-                lyricsTrack = uri;
-                lyricLines = lyrics.lines();
-                syncedLyrics = detail;
-                lyricsScroll = scroll;
-                lastLyricLine = -2;
-                dialog.setOnDismissListener(ignored -> {
-                    syncedLyrics = null;
-                    lyricsScroll = null;
-                    lyricLines = Collections.emptyList();
-                    lyricsTrack = null;
-                });
-                updateLyrics();
-            }
-            dialog.show();
+            if (request != lyricsRequest || !uri.equals(currentUri()) || !visible) return;
+            closeLyrics();
+            lyricsTrack = uri;
+            lyricsPanel = new LyricsPanel(this, uri, lyrics, () -> {
+                lyricsImportTrack = uri;
+                launchPicker(MusicImport.lyricsIntent(), IMPORT_LYRICS);
+            }, position -> {
+                if (!uri.equals(currentUri()) || !controller.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return;
+                long length = duration();
+                controller.seekTo(length > 0 ? Math.min(position, length - 1) : position);
+            });
+            lyricsPanel.show();
+            updateLyrics();
         });
     }
 
     private void updateLyrics() {
-        if (syncedLyrics == null || !lyricsTrack.equals(currentUri())) return;
-        long position = controller.getCurrentPosition();
-        int current = -1;
-        int low = 0;
-        int high = lyricLines.size() - 1;
-        while (low <= high) {
-            int middle = (low + high) >>> 1;
-            if (lyricLines.get(middle).timeMs() <= position) {
-                current = middle;
-                low = middle + 1;
-            } else {
-                high = middle - 1;
-            }
-        }
-        if (current == lastLyricLine) return;
-        lastLyricLine = current;
-        android.text.SpannableStringBuilder lyrics = new android.text.SpannableStringBuilder();
-        int activeOffset = 0;
-        for (int i = 0; i < lyricLines.size(); i++) {
-            int start = lyrics.length();
-            lyrics.append(lyricLines.get(i).text()).append('\n');
-            if (i == current) {
-                activeOffset = start;
-                lyrics.setSpan(new android.text.style.ForegroundColorSpan(ACCENT), start,
-                        lyrics.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            }
-        }
-        syncedLyrics.setText(lyrics);
-        int offset = activeOffset;
-        syncedLyrics.post(() -> {
-            if (syncedLyrics != null && lyricsScroll != null && syncedLyrics.getLayout() != null) {
-                android.text.Layout layout = syncedLyrics.getLayout();
-                lyricsScroll.smoothScrollTo(0, Math.max(0, layout.getLineTop(layout.getLineForOffset(offset)) - dp(65)));
-            }
-        });
+        if (lyricsPanel == null) return;
+        if (!lyricsPanel.isShowing() || !Objects.equals(lyricsTrack, currentUri())) closeLyrics();
+        else lyricsPanel.updatePosition(controller.getCurrentPosition());
+    }
+
+    private void closeLyrics() {
+        if (lyricsPanel != null) lyricsPanel.dismiss();
+        lyricsPanel = null;
+        lyricsTrack = null;
     }
 
     private final class TracksAdapter extends BaseAdapter {

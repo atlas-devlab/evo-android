@@ -4,6 +4,7 @@ package io.github.atlasdevlab.evomusica;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
@@ -59,6 +60,10 @@ public final class PlaybackService extends MediaSessionService {
     public static final String CMD_CLEAR_LOOP = "evomusica.clear_loop";
     public static final String CMD_GET_STATUS = "evomusica.status";
     public static final String CMD_WORKOUT = "evomusica.workout";
+    public static final String CMD_SET_LISTENING_PROFILE = "evomusica.set_listening_profile";
+    public static final String CMD_SET_PROTECTION = "evomusica.set_protection";
+    public static final String PROFILE_NAME = "profile_name";
+    public static final String PROTECTION_ENABLED = "protection_enabled";
     public static final String WORKOUT_MINUTES = "workout_minutes";
     public static final String STATUS_A_MS = "a_ms";
     public static final String STATUS_B_MS = "b_ms";
@@ -75,6 +80,9 @@ public final class PlaybackService extends MediaSessionService {
     public static final String STATUS_VOLUME_CURVE_USED = "volume_curve_used";
     public static final String STATUS_VOLUME_LIMIT_ACTIVE = "volume_limit_active";
     public static final String STATUS_VOLUME_ADJUSTMENT_UNAVAILABLE = "volume_adjustment_unavailable";
+    public static final String STATUS_LISTENING_PROFILE = "listening_profile";
+    public static final String STATUS_LISTENING_PROFILE_ACTIVE = "listening_profile_active";
+    public static final String STATUS_PROTECTION_ENABLED = "protection_enabled";
 
     private static final String TAG = "EvoMusicaService";
     private static final long CHECKPOINT_INTERVAL_MS = 15_000;
@@ -83,7 +91,8 @@ public final class PlaybackService extends MediaSessionService {
     private static final long MIN_LOOP_MS = 750;
     private static final long MIN_DISTANCE_FROM_END_MS = 300;
     private static final long QUICK_SKIP_MS = 15_000;
-    private static final String[] APP_COMMANDS = {CMD_SET_A, CMD_SET_B, CMD_CLEAR_LOOP, CMD_GET_STATUS, CMD_WORKOUT};
+    private static final String[] APP_COMMANDS = {CMD_SET_A, CMD_SET_B, CMD_CLEAR_LOOP, CMD_GET_STATUS,
+            CMD_WORKOUT, CMD_SET_LISTENING_PROFILE, CMD_SET_PROTECTION};
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService disk = Executors.newSingleThreadExecutor();
@@ -101,6 +110,7 @@ public final class PlaybackService extends MediaSessionService {
     private ExoPlayer player;
     private MediaSession session;
     private AudioManager audioManager;
+    private SharedPreferences audioPreferences;
     private MusicStore store;
     private PlaybackQueue savedQueue;
     private boolean destroyed;
@@ -124,6 +134,10 @@ public final class PlaybackService extends MediaSessionService {
     private int maxVolume = -1;
     private int currentVolume = -1;
     private int effectSessionId;
+    private int equalizerOutputId;
+    private boolean protectionEnabled = true;
+    private ListeningProfile listeningProfile = ListeningProfile.NATURAL;
+    private final ListeningProfile.EqualizerSession equalizer = new ListeningProfile.EqualizerSession();
 
     private String listeningUri;
     private boolean skippingUnavailable;
@@ -138,6 +152,10 @@ public final class PlaybackService extends MediaSessionService {
     public void onCreate() {
         super.onCreate();
         audioManager = getSystemService(AudioManager.class);
+        audioPreferences = getSharedPreferences("audio_preferences", MODE_PRIVATE);
+        protectionEnabled = audioPreferences.getBoolean(PROTECTION_ENABLED, true);
+        ListeningProfile savedProfile = ListeningProfile.parse(audioPreferences.getString(PROFILE_NAME, null));
+        if (savedProfile != null) listeningProfile = savedProfile;
         store = new MusicStore(getApplicationContext());
         savedQueue = new PlaybackQueue(getApplicationContext());
         DefaultRenderersFactory renderers = new DefaultRenderersFactory(this) {
@@ -169,7 +187,7 @@ public final class PlaybackService extends MediaSessionService {
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
                 .build());
-        player.setVolume(ListeningProtection.MAX_GAIN);
+        player.setVolume(volumeCeiling());
         player.addListener(new PlaybackListener());
 
         MediaSession.Builder builder = new MediaSession.Builder(this, new LimitedPlayer(player))
@@ -278,10 +296,43 @@ public final class PlaybackService extends MediaSessionService {
                 }
                 case CMD_GET_STATUS -> SessionResult.RESULT_SUCCESS;
                 case CMD_WORKOUT -> changeWorkout(arguments.getInt(WORKOUT_MINUTES, -1));
+                case CMD_SET_LISTENING_PROFILE -> changeListeningProfile(arguments.getString(PROFILE_NAME));
+                case CMD_SET_PROTECTION -> changeProtection(arguments);
                 default -> SessionResult.RESULT_ERROR_NOT_SUPPORTED;
             };
             return Futures.immediateFuture(new SessionResult(result, makeStatus()));
         }
+    }
+
+    private float volumeCeiling() {
+        return protectionEnabled ? ListeningProtection.MAX_GAIN : 1f;
+    }
+
+    @SuppressWarnings("deprecation") // Bundle.get distinguishes a missing/wrong type from false.
+    private int changeProtection(Bundle arguments) {
+        if (!(arguments.get(PROTECTION_ENABLED) instanceof Boolean enabled)) {
+            return SessionResult.RESULT_ERROR_BAD_VALUE;
+        }
+        if (protectionEnabled == enabled) return SessionResult.RESULT_SUCCESS;
+        // Pause even when playback is buffering or temporarily suppressed.
+        if (!enabled && player.getPlayWhenReady()) player.pause();
+        protectionEnabled = enabled;
+        audioPreferences.edit().putBoolean(PROTECTION_ENABLED, enabled).apply();
+        player.setVolume(volumeCeiling());
+        checkVolumeImmediately(enabled && hasPlaybackIntent());
+        return SessionResult.RESULT_SUCCESS;
+    }
+
+    private int changeListeningProfile(String name) {
+        ListeningProfile next = ListeningProfile.parse(name);
+        if (next == null) return SessionResult.RESULT_ERROR_BAD_VALUE;
+        boolean changed = listeningProfile != next;
+        listeningProfile = next;
+        if (changed) audioPreferences.edit().putString(PROFILE_NAME, next.name()).apply();
+        if (changed || (next != ListeningProfile.NATURAL && !equalizer.isActive())) {
+            bindEqualizer(currentOutputRoute());
+        }
+        return SessionResult.RESULT_SUCCESS;
     }
 
     private final class LimitedPlayer extends ForwardingPlayer {
@@ -304,7 +355,7 @@ public final class PlaybackService extends MediaSessionService {
         @Override
         public void setVolume(float volume) {
             if (Float.isFinite(volume)) {
-                super.setVolume(Math.max(0, Math.min(ListeningProtection.MAX_GAIN, volume)));
+                super.setVolume(Math.max(0, Math.min(volumeCeiling(), volume)));
             }
         }
 
@@ -447,12 +498,20 @@ public final class PlaybackService extends MediaSessionService {
     private void updateEffectSession(int audioSessionId) {
         if (effectSessionId == audioSessionId) return;
         if (effectSessionId > 0) {
+            equalizer.release();
             publishEffectSession(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION, effectSessionId);
         }
         effectSessionId = audioSessionId;
+        equalizerOutputId = 0;
         if (effectSessionId > 0) {
+            bindEqualizer(currentOutputRoute());
             publishEffectSession(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION, effectSessionId);
         }
+    }
+
+    private void bindEqualizer(@Nullable AudioDeviceInfo route) {
+        if (route != null) equalizerOutputId = route.getId();
+        equalizer.bind(listeningProfile, effectSessionId);
     }
 
     private void publishEffectSession(String action, int audioSessionId) {
@@ -503,7 +562,9 @@ public final class PlaybackService extends MediaSessionService {
         maxVolume = audioManager.getStreamMaxVolume(stream);
         int minimum = audioManager.getStreamMinVolume(stream);
         volumeFixed = audioManager.isVolumeFixed() || maxVolume <= minimum;
-        ListeningProtection.Profile next = ListeningProtection.resolve(audioManager, minimum, maxVolume, currentOutputRoute());
+        AudioDeviceInfo route = currentOutputRoute();
+        if (route != null && route.getId() != equalizerOutputId) bindEqualizer(route);
+        ListeningProtection.Profile next = ListeningProtection.resolve(audioManager, minimum, maxVolume, route);
         if (!Objects.equals(protectionProfile, next)) volumeAdjustmentFailed = false;
         protectionProfile = next;
     }
@@ -515,7 +576,7 @@ public final class PlaybackService extends MediaSessionService {
             if (now >= nextProfileRefresh) refreshVolumeProfile(now);
             currentVolume = audioManager.getStreamVolume(stream);
             int volumeLimit = protectionProfile == null ? -1 : protectionProfile.limit();
-            if (!lower || volumeFixed || volumeLimit < 0) return;
+            if (!protectionEnabled || !lower || volumeFixed || volumeLimit < 0) return;
             volumeAdjustmentFailed = false;
             if (audioManager.isStreamMute(stream)) return;
             int attempts = Math.max(0, currentVolume - volumeLimit);
@@ -642,8 +703,8 @@ public final class PlaybackService extends MediaSessionService {
         boolean playing = hasPlaybackIntent();
         if (!playing) pollVolume(now, false);
         ListeningProtection.Profile profile = protectionProfile;
-        int volumeLimit = profile == null ? -1 : profile.limit();
-        boolean adjustmentUnavailable = volumeFixed || volumeLimit < 0 || volumeAdjustmentFailed;
+        int volumeLimit = !protectionEnabled || profile == null ? -1 : profile.limit();
+        boolean adjustmentUnavailable = protectionEnabled && (volumeFixed || volumeLimit < 0 || volumeAdjustmentFailed);
         float androidAttenuation = profile == null ? Float.NaN
                 : ListeningProtection.readAttenuation(audioManager, profile, currentVolume);
         long currentListen = startedListeningAt < 0 ? 0 : now - startedListeningAt;
@@ -653,15 +714,18 @@ public final class PlaybackService extends MediaSessionService {
         status.putLong(STATUS_WORKOUT_REMAINING_MS, workoutEndsAt < 0 ? -1 : Math.max(0, workoutEndsAt - now));
         status.putLong(STATUS_WEEK_LISTEN_MS, savedWeekListenMs + uncommittedListenMs + pendingListenMs + currentListen);
         status.putInt(STATUS_AUDIO_SESSION_ID, player.getAudioSessionId());
-        status.putInt(STATUS_GAIN_PERCENT, (int) (ListeningProtection.MAX_GAIN * 100));
+        status.putInt(STATUS_GAIN_PERCENT, Math.round(volumeCeiling() * 100));
+        status.putString(STATUS_LISTENING_PROFILE, listeningProfile.name());
+        status.putBoolean(STATUS_LISTENING_PROFILE_ACTIVE, equalizer.isActive());
+        status.putBoolean(STATUS_PROTECTION_ENABLED, protectionEnabled);
         status.putInt(STATUS_VOLUME_LIMIT_STEP, volumeLimit);
         status.putInt(STATUS_VOLUME_MAX_STEP, maxVolume);
         status.putInt(STATUS_VOLUME_CURRENT_STEP, currentVolume);
         status.putString(STATUS_OUTPUT_TYPE, (profile == null ? ListeningProtection.Output.UNKNOWN : profile.output()).name());
         status.putBoolean(STATUS_OUTPUT_REPORTED, profile != null && profile.routeReported());
         status.putFloat(STATUS_ANDROID_ATTENUATION_DB, androidAttenuation);
-        status.putBoolean(STATUS_VOLUME_CURVE_USED, profile != null && profile.curveUsed());
-        status.putBoolean(STATUS_VOLUME_LIMIT_ACTIVE, playing && !adjustmentUnavailable
+        status.putBoolean(STATUS_VOLUME_CURVE_USED, protectionEnabled && profile != null && profile.curveUsed());
+        status.putBoolean(STATUS_VOLUME_LIMIT_ACTIVE, protectionEnabled && playing && !adjustmentUnavailable
                 && currentVolume >= 0 && currentVolume <= volumeLimit);
         status.putBoolean(STATUS_VOLUME_ADJUSTMENT_UNAVAILABLE, adjustmentUnavailable);
         return status;

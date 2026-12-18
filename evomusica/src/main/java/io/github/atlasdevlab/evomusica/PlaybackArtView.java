@@ -19,10 +19,13 @@ import android.view.View;
 import android.view.animation.LinearInterpolator;
 
 final class PlaybackArtView extends View {
+    enum Style { VINYL, AMBIENT, PULSE }
+
     private static final int MIDNIGHT = 0xff0b1019;
     private static final int NAVY = 0xff111725;
     private static final int MINT = 0xffaaffcc;
     private static final float TWO_PI = (float) (Math.PI * 2.0);
+    private static final int PULSE_BAR_COUNT = 9;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Path clipping = new Path();
@@ -40,13 +43,21 @@ final class PlaybackArtView extends View {
     private Shader recordGradient;
     private Shader labelGradient;
     private Shader coverShade;
+    private Shader ambientMint;
+    private Shader ambientIndigo;
+    private Shader pulseGradient;
     private float cornerRadius;
+    private float ambientRadius;
+    private float pulseBarWidth;
+    private float pulseBaseline;
+    private float pulseMaxHeight;
     private float recordX;
     private float recordY;
     private float recordRadius;
     private float phase;
     private boolean playing;
     private boolean effectsEnabled = true;
+    private Style effectStyle = Style.VINYL;
 
     PlaybackArtView(Context context) {
         super(context);
@@ -97,6 +108,14 @@ final class PlaybackArtView extends View {
         }
     }
 
+    void setEffectStyle(Style style) {
+        Style selected = style == null ? Style.VINYL : style;
+        if (effectStyle != selected) {
+            effectStyle = selected;
+            invalidate();
+        }
+    }
+
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         int width = resolveSize(Math.max(getSuggestedMinimumWidth(), Math.round(dp(240))), widthMeasureSpec);
@@ -140,6 +159,14 @@ final class PlaybackArtView extends View {
                 0xff3d6c69, 0xff172d39, Shader.TileMode.CLAMP);
         coverShade = new LinearGradient(0f, height * 0.78f, 0f, height,
                 0x000b1019, 0x780b1019, Shader.TileMode.CLAMP);
+        ambientRadius = side * 0.63f;
+        ambientMint = ambientGlow(0xff70f5c2);
+        ambientIndigo = ambientGlow(0xff8a94f8);
+        pulseBarWidth = Math.min(dp(4.5f), side * 0.029f);
+        pulseBaseline = card.bottom - Math.min(dp(15), side * 0.10f);
+        pulseMaxHeight = Math.min(dp(27), side * 0.15f);
+        pulseGradient = new LinearGradient(0f, pulseBaseline - pulseMaxHeight, 0f, pulseBaseline,
+                0xffd5fff0, 0xff4caa96, Shader.TileMode.CLAMP);
         updateArtworkBounds();
         updateMotion();
     }
@@ -152,7 +179,8 @@ final class PlaybackArtView extends View {
         }
         int saved = canvas.save();
         canvas.clipPath(clipping);
-        if (hasArtwork()) {
+        boolean hasCover = hasArtwork();
+        if (hasCover) {
             paint.setShader(null);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(NAVY);
@@ -160,11 +188,11 @@ final class PlaybackArtView extends View {
             paint.setColor(0xffffffff);
             canvas.drawBitmap(artwork, null, artworkBounds, paint);
             fillCard(canvas, coverShade);
-            if (motion.isRunning()) {
-                drawCoverAccent(canvas);
-            }
         } else {
             drawRecord(canvas);
+        }
+        if (motion.isRunning()) {
+            drawEffect(canvas, hasCover);
         }
         canvas.restoreToCount(saved);
 
@@ -245,9 +273,81 @@ final class PlaybackArtView extends View {
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(MINT);
         canvas.drawCircle(recordX, recordY, Math.max(dp(1.3f), recordRadius * 0.035f), paint);
-        if (motion.isRunning()) {
-            drawOrbitAccent(canvas);
+    }
+
+    private void drawEffect(Canvas canvas, boolean hasCover) {
+        switch (effectStyle) {
+            case VINYL -> {
+                if (hasCover) {
+                    drawCoverAccent(canvas);
+                } else {
+                    drawOrbitAccent(canvas);
+                }
+            }
+            case AMBIENT -> drawAmbient(canvas, hasCover);
+            case PULSE -> drawPulse(canvas, hasCover);
         }
+    }
+
+    private Shader ambientGlow(int color) {
+        int rgb = color & 0x00ffffff;
+        return new RadialGradient(0f, 0f, ambientRadius,
+                new int[]{color, 0x64000000 | rgb, rgb},
+                new float[]{0f, 0.46f, 1f}, Shader.TileMode.CLAMP);
+    }
+
+    private void drawAmbient(Canvas canvas, boolean hasCover) {
+        float sway = (float) Math.sin(phase);
+        float drift = (float) Math.cos(phase);
+        int opacity = hasCover ? 52 : 78;
+        paint.setStyle(Paint.Style.FILL);
+        drawAmbientGlow(canvas, ambientMint,
+                card.left + card.width() * (0.13f + 0.15f * sway),
+                card.bottom - card.height() * (0.06f + 0.10f * drift),
+                opacity + Math.round(13f * drift));
+        drawAmbientGlow(canvas, ambientIndigo,
+                card.right - card.width() * (0.10f + 0.13f * drift),
+                card.top + card.height() * (0.12f - 0.10f * sway),
+                opacity - Math.round(13f * drift));
+    }
+
+    private void drawAmbientGlow(Canvas canvas, Shader shader, float x, float y, int opacity) {
+        int saved = canvas.save();
+        canvas.translate(x, y);
+        paint.setColor(0xffffffff);
+        paint.setAlpha(opacity);
+        paint.setShader(shader);
+        canvas.drawCircle(0f, 0f, ambientRadius, paint);
+        paint.setShader(null);
+        canvas.restoreToCount(saved);
+    }
+
+    private void drawPulse(Canvas canvas, boolean hasCover) {
+        float spacing = pulseBarWidth * 1.65f;
+        float centerBar = (PULSE_BAR_COUNT - 1) / 2f;
+        float left = card.centerX() - spacing * centerBar - pulseBarWidth / 2f;
+        float rounding = pulseBarWidth / 2f;
+        float horizontalPadding = pulseBarWidth * 1.9f;
+        float verticalPadding = pulseBarWidth * 1.3f;
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(hasCover ? 0xb20b1019 : 0x99111725);
+        accent.set(left - horizontalPadding, pulseBaseline - pulseMaxHeight - verticalPadding,
+                card.centerX() * 2f - left + horizontalPadding, pulseBaseline + verticalPadding);
+        canvas.drawRoundRect(accent, horizontalPadding, horizontalPadding, paint);
+
+        // The bars use elapsed animation time and have no audio input.
+        paint.setColor(0xffe6fff7);
+        paint.setShader(pulseGradient);
+        for (int bar = 0; bar < PULSE_BAR_COUNT; bar++) {
+            float envelope = 1f - 0.38f * Math.abs(bar - centerBar) / centerBar;
+            float height = pulseMaxHeight * envelope * (0.62f
+                    + 0.21f * (float) Math.sin(2f * phase - bar * 0.78f)
+                    + 0.13f * (float) Math.cos(3f * phase + bar * 0.64f));
+            float x = left + bar * spacing;
+            accent.set(x, pulseBaseline - height, x + pulseBarWidth, pulseBaseline);
+            canvas.drawRoundRect(accent, rounding, rounding, paint);
+        }
+        paint.setShader(null);
     }
 
     private void drawOrbitAccent(Canvas canvas) {
